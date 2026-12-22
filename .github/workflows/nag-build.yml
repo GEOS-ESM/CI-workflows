@@ -81,27 +81,45 @@ jobs:
           source "${CI_WORKSPACE}/modules"
           cd "${CI_WORKSPACE}/build"
 
+          TIMING_FILE="${CI_WORKSPACE}/timings.tsv"
+          : > "$TIMING_FILE"
+          time_phase() {
+            local label="$1"; shift
+            local t0 elapsed rc=0
+            t0=$(date +%s)
+            "$@" || rc=$?
+            elapsed=$(( $(date +%s) - t0 ))
+            printf '%s\t%d\t%s\n' "$label" "$elapsed" "$([[ $rc -eq 0 ]] && echo ok || echo fail)" >> "$TIMING_FILE"
+            return $rc
+          }
+
           # Pick something sensible, then clamp to [1,20]
           PAR=${SLURM_CPUS_PER_TASK:-${SLURM_CPUS_ON_NODE:-1}}
           (( PAR = PAR < 1 ? 1 : (PAR > 20 ? 20 : PAR) ))
 
-          echo "[SLURM] Using PAR=${PAR}"
+          if [[ -n "${SUBMIT_TS:-}" ]]; then
+            printf 'Queue wait\t%d\t%s\n' "$(( $(date +%s) - SUBMIT_TS ))" "ok" >> "$TIMING_FILE"
+          fi
+          printf 'PAR=%s\nNODE=%s\n' "${PAR}" "${SLURM_NODELIST:-unknown}" > "${CI_WORKSPACE}/slurm-meta.env"
+
+          echo "[SLURM] Using PAR=${PAR} on ${SLURM_NODELIST:-unknown}"
 
           echo "[SLURM] Building with parallelism: ${PAR}"
-          cmake --build "${CI_WORKSPACE}/build" --parallel "${PAR}"
-          cmake --install "${CI_WORKSPACE}/build"
+          time_phase "Build" cmake --build "${CI_WORKSPACE}/build" --parallel "${PAR}"
+          time_phase "Install" cmake --install "${CI_WORKSPACE}/build"
 
           echo "[SLURM] Running ctest"
           cd "${CI_WORKSPACE}/build"
-          make -j "${PAR}" build-tests
-          make -j "${PAR}" tests
+          time_phase "Build tests" make -j "${PAR}" build-tests
+          time_phase "Run tests" make -j "${PAR}" tests
           EOS
           chmod +x "${CI_WORKSPACE}/build_test_job.sh"
 
           echo "[GHA] Submitting SLURM job..."
+          SUBMIT_TS=$(date +%s)
           # Submit without --wait so we get the jobid immediately
           JOBID=$(sbatch --parsable \
-            --export=ALL,CI_WORKSPACE \
+            --export=ALL,CI_WORKSPACE,SUBMIT_TS \
             --job-name="mapl-ci-${GITHUB_RUN_ID}" \
             --constraint=mil \
             --partition=preops \
@@ -166,6 +184,64 @@ jobs:
           done
 
           echo "[GHA] SLURM job ${JOBID} finished with state=${STATE}, exit=${EXIT_CODE}"
+          if [[ -s "${CI_WORKSPACE}/timings.tsv" ]]; then
+            fmt() { printf '%dm %02ds' $(($1 / 60)) $(($1 % 60)); }
+            PAR="?"
+            NODE="?"
+            [[ -f "${CI_WORKSPACE}/slurm-meta.env" ]] && source "${CI_WORKSPACE}/slurm-meta.env"
+            slurm_total=0
+            e2e_total=0
+            {
+              echo "### NAG SLURM Build & Test Timings (job ${JOBID}, ${STATE}, PAR=${PAR}, node=${NODE})"
+              echo ""
+              echo "| Phase | Duration | Status |"
+              echo "| --- | --- | --- |"
+              while IFS=$'\t' read -r label elapsed status; do
+                e2e_total=$((e2e_total + elapsed))
+                [[ "$label" != "Queue wait" ]] && slurm_total=$((slurm_total + elapsed))
+                echo "| $label | $(fmt "$elapsed") | $status |"
+              done < "${CI_WORKSPACE}/timings.tsv"
+              echo "| **Total (SLURM)** | **$(fmt "$slurm_total")** | |"
+              echo "| **Total (end-to-end)** | **$(fmt "$e2e_total")** | |"
+
+              SLURM_OUT="${CI_WORKSPACE}/slurm-${JOBID}.out"
+              if [[ -s "$SLURM_OUT" ]]; then
+                ctest_tmp=$(mktemp)
+                awk '
+                  /Test +#[0-9]+:/ && /sec$/ {
+                    match($0, /Test +#[0-9]+: +[^ ]+/)
+                    name = substr($0, RSTART, RLENGTH)
+                    sub(/^Test +#[0-9]+: +/, "", name)
+                    sec = $(NF-1)
+                    if ($0 ~ /Passed +[0-9.]+ +sec$/) {
+                      status = "Passed"
+                    } else if (match($0, /\*\*\*[A-Za-z ]+/)) {
+                      status = substr($0, RSTART+3, RLENGTH-3)
+                      sub(/ +$/, "", status)
+                    } else {
+                      status = "Other"
+                    }
+                    printf "%s\t%s\t%s\n", sec, name, status
+                  }
+                ' "$SLURM_OUT" > "$ctest_tmp" || true
+
+                if [[ -s "$ctest_tmp" ]]; then
+                  n_total=$(wc -l < "$ctest_tmp" | tr -d ' ')
+                  n_pass=$(awk -F'\t' '$3 == "Passed" {c++} END {print c+0}' "$ctest_tmp")
+                  n_fail=$((n_total - n_pass))
+                  echo ""
+                  echo "#### Tests: ${n_total} run (${n_pass} passed, ${n_fail} failed/other)"
+                  echo ""
+                  echo "| Duration (s) | Test | Status |"
+                  echo "| ---: | --- | --- |"
+                  sort -t$'\t' -k1,1nr "$ctest_tmp" | head -n 10 | while IFS=$'\t' read -r sec name status; do
+                    echo "| $sec | \`$name\` | $status |"
+                  done
+                fi
+                rm -f "$ctest_tmp"
+              fi
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           exit "${EXIT_CODE}"
 
       # Show SLURM logs in the Actions UI if anything failed above
