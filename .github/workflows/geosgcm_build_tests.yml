@@ -16,10 +16,10 @@ on:
         default: 'Debug'
 
       baselibs-version:
-        description: 'Container version to use (e.g., v8.36.1, v9.16.1)'
+        description: 'Container version to use (e.g., v8.37.0, v9.17.0)'
         required: false
         type: string
-        default: 'v8.36.1'
+        default: 'v8.37.0'
 
       fixture-repo:
         description: 'Repository to checkout (e.g., GEOS-ESM/GEOSgcm). If not provided, uses current repo'
