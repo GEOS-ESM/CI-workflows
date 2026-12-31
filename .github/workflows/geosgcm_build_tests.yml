@@ -4,10 +4,10 @@ on:
   workflow_call:
     inputs:
       compiler:
-        description: 'Compiler to use (ifort, ifx, gfortran-15, gfortran-16)'
+        description: 'Compiler to use (ifx, gfortran-15, gfortran-16)'
         required: false
         type: string
-        default: 'ifort'
+        default: 'ifx'
 
       cmake-build-type:
         description: 'CMake build type'
@@ -77,11 +77,6 @@ jobs:
         run: |
           VERSION="${{ inputs.baselibs-version }}"
           case "${{ inputs.compiler }}" in
-            "ifort")
-              echo "container-image=gmao/ubuntu24-geos-env:${VERSION}-intelmpi_2021.13-ifort_2021.13" >> $GITHUB_OUTPUT
-              echo "fortran-compiler=ifort" >> $GITHUB_OUTPUT
-              echo "version-command=ifort --version" >> $GITHUB_OUTPUT
-              ;;
             "ifx")
               echo "container-image=gmao/ubuntu24-geos-env:${VERSION}-intelmpi_2021.20-ifx_2026.3" >> $GITHUB_OUTPUT
               echo "fortran-compiler=ifx" >> $GITHUB_OUTPUT
@@ -204,7 +199,7 @@ jobs:
         run: |
           cmake --build build --target tests -j ${{ inputs.build-jobs }}
 
-      # For now we do not install. For unknown reasons, MAPL3 + ifort causes the
+      # For now we do not install. For unknown reasons, MAPL3 causes the
       # install step to not fail, but also not complete. It just "halts" forever.
       # And GitHub doesn't even see this as a "real" error so continue-on-error doesn
       # not help. But, for CI, the build is the important part anyway.
